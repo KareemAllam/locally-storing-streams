@@ -4,8 +4,8 @@ Question: does copying what YouTube's player is given produce a usable saved cop
 
 ## Install
 
-**Chrome, Edge, Brave, Opera:** open the extensions page, turn on **Developer mode**,
-choose **Load unpacked** and pick the `extension` folder. Pin it to the toolbar.
+**Chrome, Edge, Brave, Opera (version 148 or later):** open the extensions page, turn on
+**Developer mode**, choose **Load unpacked** and pick the `extension` folder. Pin it to the toolbar.
 
 **Firefox 128 or later:** open `about:debugging#/runtime/this-firefox`, choose
 **Load Temporary Add-on** and pick `extension/manifest.json`. Firefox removes temporary
@@ -16,10 +16,16 @@ Reload any open YouTube tab afterwards.
 
 ## Use
 
-Watch as usual. Click the toolbar icon to see the status, choose Video and/or Audio, and set the
-folder inside Downloads. Turn off your browser's "always ask where to save" download setting.
+Click the toolbar icon to see the status and to set:
+
+- **Video** and/or **Audio**.
+- **Save every N minutes of watching.** Pauses, loading and ads are not counted. A save also
+  happens when a video ends or you switch to another one.
+- **Where to save.** A folder inside Downloads, or (Chromium only) **Choose another folder…**.
+
+**Save now** writes straight away. Turn off your browser's "always ask where to save" setting.
 
 ## Report back
 
-The browser used, and whether saving, jumping around and reload-then-continue worked. If
-something fails, say what the popup shows and use **Download debug log**.
+The browser used and anything that did not work. Say what the popup shows and use
+**Download debug log**.

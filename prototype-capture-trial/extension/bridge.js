@@ -3,7 +3,7 @@
   const root = chrome.runtime.getURL('');
   const firefox = root.startsWith('moz-extension:');
   const origin = root.slice(0, -1);
-  let state = null, frame = null;
+  let state = null, frame = null, warning = '';
   const toPage = msg => window.postMessage(msg, location.origin);
 
   const saver = () => frame ??= new Promise(resolve => {
@@ -15,8 +15,8 @@
   });
 
   const sendSettings = async () => {
-    const { video = true, audio = false, badge = true } = await chrome.storage.local.get(['video', 'audio', 'badge']);
-    toPage({ trial: 'settings', video, audio, badge });
+    const { video = true, audio = false, badge = true, minutes = 5 } = await chrome.storage.local.get(['video', 'audio', 'badge', 'minutes']);
+    toPage({ trial: 'settings', video, audio, badge, minutes });
   };
   chrome.storage.onChanged.addListener(sendSettings);
 
@@ -26,18 +26,22 @@
       if (m?.trial === 'hello') sendSettings();
       else if (m?.trial === 'state') state = m.state;
       else if (m?.trial === 'save') {
-        if (!firefox) return (await saver()).contentWindow.postMessage(m, origin);
         const copy = { trial: 'save', id: m.id, name: m.name, ext: m.ext, blob: m.blob };
-        chrome.runtime.sendMessage(copy)
-          .then(r => toPage({ trial: 'saved', id: copy.id, ...r }))
-          .catch(err => toPage({ trial: 'saved', id: copy.id, error: err.message }));
+        try {
+          const r = await chrome.runtime.sendMessage(copy);
+          if (!r.useDownloads) warning = '';
+          if (!r.useDownloads) return toPage({ trial: 'saved', id: copy.id, ...r });
+          // Chromium saves into Downloads from a hidden extension page.
+          warning = r.warning ?? '';
+          (await saver()).contentWindow.postMessage(copy, origin);
+        } catch (err) { toPage({ trial: 'saved', id: copy.id, error: err.message }); }
       }
     } else if (!firefox && e.origin === origin && m?.trial === 'saved') toPage({ ...m });
   });
 
   // The popup asks for the current state and sends button presses.
   chrome.runtime.onMessage.addListener((m, sender, reply) => {
-    if (m?.popup === 'state') reply(state);
+    if (m?.popup === 'state') reply(state && { ...state, warning });
     else if (m?.popup) { toPage({ trial: 'command', command: m.popup }); reply(true); }
   });
 })();

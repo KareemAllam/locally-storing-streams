@@ -8,7 +8,7 @@
   const pending = new Map();     // videoId -> { last, saved, title }: has unsaved data
   let sourceCount = 0, runCount = 0, errors = 0, note = '', saving = false, savedAt = '', savedMB = '', savedTo = '';
 
-  const want = { video: true, audio: false, badge: true }; // sent by bridge.js
+  const want = { video: true, audio: false, badge: true, minutes: 5 }; // sent by bridge.js
 
   const player = () => document.getElementById('movie_player');
   const context = () => {
@@ -149,19 +149,43 @@
       if (entry) { entry.saved = performance.now(); if (entry.last === seen) pending.delete(videoId); }
     } catch (e) {
       fail('Could not save')(e);
-      if (entry) entry.saved = entry.last = performance.now(); // try again later
     }
     saving = false;
   }
 
-  // Save when loading pauses for 10 s, and at least once a minute while it goes on.
-  setInterval(() => {
-    if (!want.video && !want.audio) return;
-    const now = performance.now();
-    for (const [videoId, e] of pending) {
-      if (now - e.last > 10000 || now - e.saved > 60000) { guarded(videoId); break; }
+  // ---------- when to save ----------
+  // Only time during which the main video really plays is counted: not pauses, loading or ads.
+  const due = new Set(); // videos to save as soon as possible
+  const watchedKey = id => `trial-watched:${id}`;
+  const watched = id => { try { return Number(localStorage.getItem(watchedKey(id))) || 0; } catch { return 0; } };
+  const setWatched = (id, s) => {
+    try { s ? localStorage.setItem(watchedKey(id), s.toFixed(1)) : localStorage.removeItem(watchedKey(id)); } catch {}
+  };
+  let lastTick = null;
+
+  function tick() {
+    const c = context(), id = c.videoId ?? c.urlId;
+    const v = player()?.querySelector('video') ?? null;
+    const now = { id, v, time: v?.currentTime ?? 0, wall: performance.now(),
+      ended: !!v && (v.ended || (v.duration > 0 && v.currentTime >= v.duration - 0.5)) };
+    const last = lastTick;
+    lastTick = now;
+    if (last?.id && last.id !== id && pending.has(last.id)) due.add(last.id); // moved to another video
+    if (id && v && !c.ad && last?.id === id && last.v === v) {
+      // Real seconds of playback since the last look. A pause or a stall moves the position less.
+      const played = Math.min((now.wall - last.wall) / 1000, Math.max(0, now.time - last.time) / (v.playbackRate || 1));
+      const total = watched(id) + played;
+      if (total >= want.minutes * 60) {
+        setWatched(id, 0);
+        if (pending.has(id)) due.add(id);
+      } else if (played > 0) setWatched(id, total);
+      if (now.ended && !last.ended && pending.has(id)) due.add(id); // finished
     }
-  }, 2000);
+    if (saving || (!want.video && !want.audio)) return;
+    const next = due.values().next().value;
+    if (next) { due.delete(next); setWatched(next, 0); guarded(next); }
+  }
+  setInterval(tick, 1000);
 
   async function forget(videoId) {
     if (!videoId) return;
@@ -184,7 +208,7 @@
   const currentId = () => context().videoId ?? context().urlId;
   addEventListener('message', e => {
     if (e.source !== window) return;
-    if (e.data?.trial === 'settings') Object.assign(want, { video: e.data.video, audio: e.data.audio, badge: e.data.badge });
+    if (e.data?.trial === 'settings') Object.assign(want, { video: e.data.video, audio: e.data.audio, badge: e.data.badge, minutes: e.data.minutes });
     if (e.data?.trial !== 'command') return;
     if (e.data.command === 'save') guarded(currentId());
     if (e.data.command === 'forget') forget(currentId()).catch(fail('Could not forget'));
@@ -206,13 +230,15 @@
       const c = context(), videoId = c.videoId ?? c.urlId;
       if (videoId !== shownFor) { shownFor = videoId; savedAt = savedMB = savedTo = note = ''; }
       const waiting = pending.has(videoId);
+      const left = Math.max(0, Math.ceil(want.minutes * 60 - watched(videoId)));
+      const nextSave = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
       window.postMessage({ trial: 'state', state: {
-        videoId, title: c.title, ad: c.ad, waiting, saving, savedAt, savedMB, savedTo, error: note,
+        videoId, title: c.title, ad: c.ad, waiting, nextSave, saving, savedAt, savedMB, savedTo, error: note,
       } }, location.origin);
       const on = want.video || want.audio;
       badge.style.display = want.badge && on && videoId && !document.fullscreenElement ? 'flex' : 'none';
       const [colour, text] = note ? ['#f55', 'Could not save. Open Video Keeper']
-        : saving ? ['#fb0', 'Saving…'] : waiting ? ['#fb0', 'Capturing…']
+        : saving ? ['#fb0', 'Saving…'] : waiting ? ['#fb0', `Capturing · save in ${nextSave}`]
         : savedAt ? ['#3c6', `Saved ${savedAt}`] : ['#999', 'Waiting for video'];
       dot.style.background = colour;
       label.textContent = text;
