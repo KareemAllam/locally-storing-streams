@@ -10,8 +10,9 @@ Question: does copying what YouTube's player feeds its buffer give a usable save
 
 ## Runs
 
-1. Press **Choose folder** once and pick a normal folder, such as a new one under Videos.
-   If the browser offers it, choose **Allow on every visit**.
+1. Files go to `Downloads/YouTube copies`. To change the folder name, open the extension's
+   **Details** > **Extension options**. In Chrome's Downloads settings, turn off
+   **Ask where to save each file before downloading**.
 2. Tick **Video** (picture and sound), **Audio** (sound only), or both.
 3. Watch. Files are written 10 seconds after loading pauses, and once a minute during long loads.
    **Save now** writes straight away.

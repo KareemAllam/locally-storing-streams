@@ -1,11 +1,12 @@
 {
   "manifest_version": 3,
   "name": "PROTOTYPE capture trial (throwaway)",
-  "version": "0.3",
-  "content_scripts": [{
-    "matches": ["https://www.youtube.com/*"],
-    "js": ["mux.js", "capture.js"],
-    "run_at": "document_start",
-    "world": "MAIN"
-  }]
+  "version": "0.4",
+  "permissions": ["downloads", "storage"],
+  "options_page": "options.html",
+  "content_scripts": [
+    { "matches": ["https://www.youtube.com/*"], "js": ["mux.js", "capture.js"], "run_at": "document_start", "world": "MAIN" },
+    { "matches": ["https://www.youtube.com/*"], "js": ["bridge.js"], "run_at": "document_start" }
+  ],
+  "web_accessible_resources": [{ "resources": ["saver.html"], "matches": ["https://www.youtube.com/*"] }]
 }

@@ -6,7 +6,7 @@
   const tracks = [];             // one per SourceBuffer, for the log
   const sources = new WeakMap(); // MediaSource -> number
   const pending = new Map();     // videoId -> { last, saved, title }: has unsaved data
-  let sourceCount = 0, runCount = 0, errors = 0, note = '', folder = null, allowed = false, saving = false, lastSaved = '';
+  let sourceCount = 0, runCount = 0, errors = 0, note = '', saving = false, lastSaved = '', savedTo = '';
 
   const want = { video: true, audio: false };
   try { Object.assign(want, JSON.parse(localStorage.getItem('trial-want'))); } catch {}
@@ -29,7 +29,6 @@
     const open = indexedDB.open('trial-capture', 1);
     open.onupgradeneeded = () => {
       open.result.createObjectStore('chunks', { autoIncrement: true }).createIndex('videoId', 'videoId');
-      open.result.createObjectStore('settings');
     };
     open.onsuccess = () => res(open.result);
     open.onerror = () => rej(open.error);
@@ -102,19 +101,26 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   };
 
-  async function writeToFolder(name, ext, data) {
-    // Never replace a clearly bigger file, for example after the browser's stored data was cleared.
-    let target = `${name}.${ext}`;
-    const old = await folder.getFileHandle(target).then(h => h.getFile()).catch(() => null);
-    if (old && old.size > data.length * 1.05) target = `${name} (new).${ext}`;
-    const file = await folder.getFileHandle(target, { create: true });
-    const out = await file.createWritable();
-    await out.write(data);
-    await out.close();
-  }
+  // Hands a file to the extension, which writes it into the folder chosen in its settings.
+  const waiting = new Map();
+  let saveId = 0;
+  addEventListener('message', e => {
+    if (e.source !== window || e.data?.trial !== 'saved') return;
+    waiting.get(e.data.id)?.(e.data);
+  });
+  const toFolder = (name, ext, data) => new Promise((resolve, reject) => {
+    const id = ++saveId;
+    const timer = setTimeout(() => { waiting.delete(id); reject(new Error('the extension did not answer. Reload the page')); }, 30000);
+    waiting.set(id, reply => {
+      clearTimeout(timer);
+      waiting.delete(id);
+      reply.error ? reject(new Error(reply.error)) : resolve(reply.path);
+    });
+    window.postMessage({ trial: 'save', id, name, ext, blob: new Blob([data]) }, location.origin);
+  });
 
   // Everything ever stored for this video, one byte stream per quality and visit.
-  async function save(videoId, byHand) {
+  async function save(videoId) {
     const rows = await done((await store('chunks', 'readonly')).index('videoId').getAll(videoId));
     if (!rows.length) { note = 'Nothing stored for this video yet.'; return; }
     const runs = new Map();
@@ -127,22 +133,20 @@
     const out = trialMux.build(await files('video'), await files('audio'), want);
     const title = [...rows].reverse().find(r => r.title)?.title;
     for (const o of out) {
-      const name = fileName(title, videoId) + o.suffix;
-      if (folder && allowed) await writeToFolder(name, o.ext, o.data);
-      else if (byHand) { download(new Blob([o.data]), `${name}.${o.ext}`); await new Promise(r => setTimeout(r, 300)); }
+      savedTo = await toFolder(fileName(title, videoId) + o.suffix, o.ext, o.data);
     }
     const mb = out.reduce((s, o) => s + o.data.length, 0) / 1048576;
     lastSaved = `${new Date().toLocaleTimeString()}, ${mb.toFixed(1)}MB, ${out.length} file(s)`;
     note = '';
   }
 
-  async function guarded(videoId, byHand) {
+  async function guarded(videoId) {
     if (saving) return;
     saving = true;
     const entry = pending.get(videoId);
     const seen = entry?.last;
     try {
-      await save(videoId, byHand);
+      await save(videoId);
       if (entry) { entry.saved = performance.now(); if (entry.last === seen) pending.delete(videoId); }
     } catch (e) {
       fail('Could not save')(e);
@@ -153,30 +157,12 @@
 
   // Save when loading pauses for 10 s, and at least once a minute while it goes on.
   setInterval(() => {
-    if (!folder || !allowed || (!want.video && !want.audio)) return;
+    if (!want.video && !want.audio) return;
     const now = performance.now();
     for (const [videoId, e] of pending) {
-      if (now - e.last > 10000 || now - e.saved > 60000) { guarded(videoId, false); break; }
+      if (now - e.last > 10000 || now - e.saved > 60000) { guarded(videoId); break; }
     }
   }, 2000);
-
-  const loadFolder = async () => {
-    folder = (await done((await store('settings', 'readonly')).get('folder'))) ?? null;
-    allowed = !!folder && (await folder.queryPermission({ mode: 'readwrite' })) === 'granted';
-  };
-  loadFolder().catch(fail('Could not open the folder'));
-
-  async function chooseFolder() {
-    if (!window.showDirectoryPicker) { note = 'This browser blocks folder access. Use Save now.'; return; }
-    try {
-      if (folder && !allowed) allowed = (await folder.requestPermission({ mode: 'readwrite' })) === 'granted';
-      else {
-        folder = await window.showDirectoryPicker({ mode: 'readwrite' });
-        allowed = true;
-        await done((await store('settings', 'readwrite')).put(folder, 'folder'));
-      }
-    } catch (e) { if (e.name !== 'AbortError') fail('Could not open the folder')(e); }
-  }
 
   async function forget(videoId) {
     if (!videoId || !confirm('Remove the stored data for this video? Saved files stay.')) return;
@@ -221,20 +207,18 @@
       l.append(c, ` ${label}`);
       return l;
     };
-    const folderButton = button('Choose folder', chooseFolder);
     const videoId = () => context().videoId ?? context().urlId;
     box.append(text, check('Video', 'video'), check('Audio', 'audio'), document.createElement('br'),
-      folderButton, button('Save now', () => guarded(videoId(), true)), button('Forget this video', () => forget(videoId())),
+      button('Save now', () => guarded(videoId())), button('Forget this video', () => forget(videoId())),
       button('Save log', saveLog), button('Hide', () => box.remove()));
     document.body.append(box);
     setInterval(() => {
       const c = context();
       const mb = (tracks.reduce((s, t) => s + t.bytes, 0) / 1048576).toFixed(1);
-      folderButton.textContent = !folder ? 'Choose folder' : allowed ? 'Change folder' : 'Allow folder';
       text.textContent = [
         `CAPTURE TRIAL  now:${c.videoId} ad:${c.ad} errors:${errors}`,
         `copied since this page loaded: ${mb}MB`,
-        folder && allowed ? `saving automatically to: ${folder.name}` : folder ? 'Press Allow folder to save automatically.' : 'Choose a folder to save automatically.',
+        savedTo ? `saved to: ${savedTo}` : 'saves automatically into your Downloads folder (see extension settings)',
         `last save: ${lastSaved || 'none yet'}${pending.size ? '  (new data waiting)' : ''}`,
         note,
       ].filter(Boolean).join('\n');
