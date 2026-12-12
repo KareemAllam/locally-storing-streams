@@ -159,7 +159,73 @@
     return info.codec ? info : null;
   }
 
-  const read = bytes => (bytes[0] === 0x1a && bytes[1] === 0x45 ? readWebm(bytes) : readMp4(bytes));
+  // A jump cuts off the piece being loaded. So each fragment (MP4) or cluster (WebM) is read
+  // on its own, and a cut-off one cannot spoil the ones after it.
+  const startsPiece = (b, i, webm) => webm
+    ? b[i] === 0x1f && b[i + 1] === 0x43 && b[i + 2] === 0xb6 && b[i + 3] === 0x75 &&
+      (() => { const size = vint(b, i + 4, false); return !!size && b[i + 4 + size.len] === 0xe7; })()
+    : b[i + 4] === 0x6d && b[i + 5] === 0x6f && b[i + 6] === 0x6f && b[i + 7] === 0x66 && // 'moof'
+      b[i + 12] === 0x6d && b[i + 13] === 0x66 && b[i + 14] === 0x68 && b[i + 15] === 0x64; // 'mfhd'
+
+  function read(bytes) {
+    const webm = bytes[0] === 0x1a && bytes[1] === 0x45;
+    const one = webm ? readWebm : readMp4;
+    const at = [];
+    for (let i = 0; i + 16 < bytes.length; i++) if (startsPiece(bytes, i, webm)) at.push(i);
+    if (!at.length) return null;
+    const init = bytes.subarray(0, at[0]);
+    let out = null;
+    at.forEach((from, k) => {
+      const info = one(cat([init, bytes.subarray(from, at[k + 1] ?? bytes.length)]));
+      if (!info) return;
+      if (!out) out = info; else for (const s of info.samples) out.samples.push(s);
+    });
+    return out;
+  }
+
+  // ---------- missing stretches ----------
+  // Unbroken stretches of a track, as [from, to). Video stretches begin at a keyframe.
+  function stretches(samples, isVideo) {
+    const sorted = [...samples].sort((a, b) => a.t - b.t);
+    const out = [];
+    let run = null;
+    for (const s of sorted) {
+      if (!run || s.t - run.last > 0.5) out.push(run = { from: null, last: s.t });
+      if (run.from === null && (!isVideo || s.key)) run.from = s.t;
+      run.last = s.t;
+    }
+    // A stretch ends one frame after its last sample.
+    const steps = sorted.slice(1).map((s, i) => s.t - sorted[i].t).sort((a, b) => a - b);
+    const step = steps[steps.length >> 1] ?? 0.04;
+    return out.filter(r => r.from !== null).map(r => [r.from, r.last + step]);
+  }
+
+  // Keeps only the times every track has, and closes the holes, so playback jumps over them.
+  function closeGaps(tracks) {
+    const video = tracks.find(t => t.kind === 'video');
+    let keep = null;
+    for (const t of tracks) {
+      const own = stretches(t.samples, t.kind === 'video');
+      keep = keep === null ? own : keep.flatMap(([a, b]) =>
+        own.map(([c, d]) => [Math.max(a, c), Math.min(b, d)]).filter(([x, y]) => y - x > 0.05));
+    }
+    const out = tracks.map(t => ({ ...t, samples: [] }));
+    let at = 0;
+    for (let [from, to] of keep) {
+      if (video) {
+        const key = video.samples.find(s => s.key && s.t >= from - 0.05 && s.t < to);
+        if (!key) continue;
+        from = key.t;
+      }
+      tracks.forEach((t, i) => {
+        for (const s of t.samples) {
+          if (s.t >= from - 0.001 && s.t < to) out[i].samples.push({ ...s, t: s.t - from + at, dts: s.dts - from + at });
+        }
+      });
+      at += to - from;
+    }
+    return out;
+  }
 
   // ---------- join parts, drop repeats ----------
   const same = (a, b) => a.codec === b.codec && a.width === b.width && a.height === b.height &&
@@ -208,20 +274,14 @@
       ? master(0xe0, num(0xb0, t.width), num(0xba, t.height))
       : master(0xe1, float(0xb5, t.rate || 48000), num(0x9f, t.channels || 2)));
 
-  // tracks: results of collect(), video first. Times are shifted so the file starts at zero.
-  function writeMkv(tracks) {
+  // tracks: results of collect(), video first.
+  function writeMkv(input) {
+    const tracks = closeGaps(input);
     const video = tracks.find(t => t.kind === 'video');
-    let start = Math.min(...tracks.map(t => t.samples[0].t));
-    if (video) {
-      // Begin at the first video keyframe that the other tracks have reached.
-      const from = Math.max(...tracks.map(t => t.samples[0].t)) - 0.05;
-      start = (video.samples.find(s => s.key && s.t >= from) ?? video.samples.find(s => s.key) ?? video.samples[0]).t;
-    }
     const blocks = [];
     tracks.forEach((t, i) => {
       for (const s of t.samples) {
-        if (s.t < start - 0.001) continue;
-        blocks.push({ n: i + 1, ms: Math.round((s.t - start) * 1000), order: s.dts - start, key: s.key, data: s.data, video: t.kind === 'video' });
+        blocks.push({ n: i + 1, ms: Math.round(s.t * 1000), order: s.dts, key: s.key, data: s.data, video: t.kind === 'video' });
       }
     });
     blocks.sort((a, b) => a.order - b.order);
@@ -262,12 +322,6 @@
     if (want.video) {
       v.forEach((vg, i) => {
         const tracks = [vg, ...(a[0] ? [a[0]] : [])];
-        // Keep only the audio that overlaps this video part.
-        if (a[0] && v.length > 1) {
-          const lo = vg.samples[0].t, hi = vg.samples[vg.samples.length - 1].t;
-          tracks[1] = { ...a[0], samples: a[0].samples.filter(s => s.t >= lo && s.t <= hi + 0.1) };
-          if (!tracks[1].samples.length) tracks.pop();
-        }
         const { data, webm } = writeMkv(tracks);
         out.push({ suffix: v.length > 1 ? ` part${i + 1}` : '', ext: webm ? 'webm' : 'mkv', data });
       });

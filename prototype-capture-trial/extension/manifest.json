@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PROTOTYPE capture trial (throwaway)",
-  "version": "0.2",
+  "version": "0.3",
   "content_scripts": [{
     "matches": ["https://www.youtube.com/*"],
     "js": ["mux.js", "capture.js"],

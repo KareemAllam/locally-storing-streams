@@ -1,10 +1,15 @@
-// PROTOTYPE, throwaway. Answers: does copying SourceBuffer.appendBuffer give a usable saved copy?
-// Holds everything in memory; reloading the page wipes it. Makes no network requests.
+// PROTOTYPE, throwaway. Copies what YouTube's player is given, keeps it across reloads and saves it.
+// Makes no network requests.
 (() => {
   const t0 = performance.now();
-  const tracks = [];             // one per SourceBuffer
+  const session = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  const tracks = [];             // one per SourceBuffer, for the log
   const sources = new WeakMap(); // MediaSource -> number
-  let sourceCount = 0, errors = 0;
+  const pending = new Map();     // videoId -> { last, saved, title }: has unsaved data
+  let sourceCount = 0, runCount = 0, errors = 0, note = '', folder = null, allowed = false, saving = false, lastSaved = '';
+
+  const want = { video: true, audio: false };
+  try { Object.assign(want, JSON.parse(localStorage.getItem('trial-want'))); } catch {}
 
   const player = () => document.getElementById('movie_player');
   const context = () => {
@@ -17,12 +22,22 @@
       playhead: +(document.querySelector('video')?.currentTime ?? 0).toFixed(1),
     };
   };
-  const ranges = sb => {
-    try {
-      return Array.from({ length: sb.buffered.length }, (_, i) =>
-        [+sb.buffered.start(i).toFixed(1), +sb.buffered.end(i).toFixed(1)]);
-    } catch { return null; }
-  };
+
+  // ---------- storage that survives reloads ----------
+  const done = req => new Promise((res, rej) => { req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error); });
+  const dbReady = new Promise((res, rej) => {
+    const open = indexedDB.open('trial-capture', 1);
+    open.onupgradeneeded = () => {
+      open.result.createObjectStore('chunks', { autoIncrement: true }).createIndex('videoId', 'videoId');
+      open.result.createObjectStore('settings');
+    };
+    open.onsuccess = () => res(open.result);
+    open.onerror = () => rej(open.error);
+  });
+  const store = async (name, mode) => (await dbReady).transaction(name, mode).objectStore(name);
+  const fail = what => e => { errors++; note = `${what}: ${e.message}`; };
+
+  // ---------- capture ----------
   const isInit = b =>
     (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) || // MP4 'ftyp'
     (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3);   // WebM EBML
@@ -31,13 +46,9 @@
   MediaSource.prototype.addSourceBuffer = function (mime) {
     const sb = addSB.call(this, mime);
     if (!sources.has(this)) sources.set(this, ++sourceCount);
-    const track = { id: tracks.length + 1, source: sources.get(this), mime, files: [], log: [] };
+    const track = { id: tracks.length + 1, source: sources.get(this), mime, bytes: 0, log: [] };
     tracks.push(track);
     sb.__trial = track;
-    sb.addEventListener('updateend', () => {
-      const last = track.log[track.log.length - 1];
-      if (last) last.bufferedAfter = ranges(sb);
-    });
     return sb;
   };
 
@@ -53,69 +64,138 @@
     const result = append.call(this, data); // if the player's call throws, record nothing
     try {
       const track = this.__trial;
-      if (track && copy) {
-        const init = isInit(copy);
-        if (init || !track.files.length) track.files.push({ chunks: [], bytes: 0 });
-        const file = track.files[track.files.length - 1];
-        file.chunks.push(copy);
-        file.bytes += copy.length;
-        const { title, ...now } = context();
-        if (title && !now.ad) { track.title = title; track.videoId = now.videoId; }
-        track.log.push({
-          ms: Math.round(performance.now() - t0), file: track.files.length, init,
-          bytes: copy.length, offset: this.timestampOffset, ...now,
-        });
-      }
-    } catch { errors++; } // never break playback
+      if (track && copy) keep(track, copy);
+    } catch (e) { fail('Capture failed')(e); } // never break playback
     return result;
   };
 
-  const save = (blob, name) => {
+  function keep(track, bytes) {
+    const { title, ...now } = context();
+    const init = isInit(bytes);
+    track.log.push({ ms: Math.round(performance.now() - t0), init, bytes: bytes.length, ...now });
+    if (now.ad) { if (init) track.run = null; return; }
+    if (init) {
+      const videoId = now.videoId ?? now.urlId;
+      track.run = videoId && { id: `${session}-${++runCount}`, videoId, kind: track.mime.split('/')[0] };
+    }
+    const run = track.run;
+    if (!run || (!want.video && !want.audio)) return;
+    track.bytes += bytes.length;
+    const entry = pending.get(run.videoId) ?? { saved: performance.now() };
+    entry.last = performance.now();
+    if (title && now.videoId === run.videoId) entry.title = title;
+    pending.set(run.videoId, entry);
+    store('chunks', 'readwrite')
+      .then(s => done(s.add({ videoId: run.videoId, run: run.id, kind: run.kind, title: entry.title, bytes })))
+      .catch(fail('Could not store'));
+  }
+
+  // ---------- saving ----------
+  const fileName = (title, id) =>
+    `${(title || 'video').replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').replace(/^[. ]+/, '').trim().slice(0, 120)} [${id}]`;
+
+  const download = (blob, name) => {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = name;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   };
-  const want = { video: true, audio: false };
-  try { Object.assign(want, JSON.parse(localStorage.getItem('trial-want'))); } catch {}
 
-  const fileName = (title, id) =>
-    `${(title || 'video').replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').replace(/^[. ]+/, '').trim().slice(0, 120)} [${id || 'unknown'}]`;
-  const pause = () => new Promise(r => setTimeout(r, 300));
-  let note = '';
+  async function writeToFolder(name, ext, data) {
+    // Never replace a clearly bigger file, for example after the browser's stored data was cleared.
+    let target = `${name}.${ext}`;
+    const old = await folder.getFileHandle(target).then(h => h.getFile()).catch(() => null);
+    if (old && old.size > data.length * 1.05) target = `${name} (new).${ext}`;
+    const file = await folder.getFileHandle(target, { create: true });
+    const out = await file.createWritable();
+    await out.write(data);
+    await out.close();
+  }
 
-  // One set of files per media source, that is, per video that was opened.
-  const saveMedia = async () => {
-    note = '';
-    if (!want.video && !want.audio) { note = 'Tick Video or Audio first.'; return; }
-    for (const source of new Set(tracks.map(t => t.source))) {
-      const mine = tracks.filter(t => t.source === source && t.files.length);
-      if (!mine.length) continue;
-      const files = kind => mine.filter(t => t.mime.startsWith(kind))
-        .flatMap(t => t.files.map(f => new Blob(f.chunks)));
-      const bytes = async blobs => Promise.all(blobs.map(async x => new Uint8Array(await x.arrayBuffer())));
-      try {
-        const out = trialMux.build(await bytes(files('video')), await bytes(files('audio')), want);
-        const named = mine.find(t => t.title) ?? mine[0];
-        for (const o of out) {
-          save(new Blob([o.data]), `${fileName(named.title, named.videoId)}${o.suffix}.${o.ext}`);
-          await pause();
-        }
-      } catch (e) { note = `Could not build a file: ${e.message}. Send Claude the log.`; }
+  // Everything ever stored for this video, one byte stream per quality and visit.
+  async function save(videoId, byHand) {
+    const rows = await done((await store('chunks', 'readonly')).index('videoId').getAll(videoId));
+    if (!rows.length) { note = 'Nothing stored for this video yet.'; return; }
+    const runs = new Map();
+    for (const r of rows) {
+      if (!runs.has(r.run)) runs.set(r.run, { kind: r.kind, parts: [] });
+      runs.get(r.run).parts.push(r.bytes);
     }
+    const files = async kind => Promise.all([...runs.values()].filter(r => r.kind === kind)
+      .map(async r => new Uint8Array(await new Blob(r.parts).arrayBuffer())));
+    const out = trialMux.build(await files('video'), await files('audio'), want);
+    const title = [...rows].reverse().find(r => r.title)?.title;
+    for (const o of out) {
+      const name = fileName(title, videoId) + o.suffix;
+      if (folder && allowed) await writeToFolder(name, o.ext, o.data);
+      else if (byHand) { download(new Blob([o.data]), `${name}.${o.ext}`); await new Promise(r => setTimeout(r, 300)); }
+    }
+    const mb = out.reduce((s, o) => s + o.data.length, 0) / 1048576;
+    lastSaved = `${new Date().toLocaleTimeString()}, ${mb.toFixed(1)}MB, ${out.length} file(s)`;
+    note = '';
+  }
+
+  async function guarded(videoId, byHand) {
+    if (saving) return;
+    saving = true;
+    const entry = pending.get(videoId);
+    const seen = entry?.last;
+    try {
+      await save(videoId, byHand);
+      if (entry) { entry.saved = performance.now(); if (entry.last === seen) pending.delete(videoId); }
+    } catch (e) {
+      fail('Could not save')(e);
+      if (entry) entry.saved = entry.last = performance.now(); // try again later
+    }
+    saving = false;
+  }
+
+  // Save when loading pauses for 10 s, and at least once a minute while it goes on.
+  setInterval(() => {
+    if (!folder || !allowed || (!want.video && !want.audio)) return;
+    const now = performance.now();
+    for (const [videoId, e] of pending) {
+      if (now - e.last > 10000 || now - e.saved > 60000) { guarded(videoId, false); break; }
+    }
+  }, 2000);
+
+  const loadFolder = async () => {
+    folder = (await done((await store('settings', 'readonly')).get('folder'))) ?? null;
+    allowed = !!folder && (await folder.queryPermission({ mode: 'readwrite' })) === 'granted';
   };
+  loadFolder().catch(fail('Could not open the folder'));
+
+  async function chooseFolder() {
+    if (!window.showDirectoryPicker) { note = 'This browser blocks folder access. Use Save now.'; return; }
+    try {
+      if (folder && !allowed) allowed = (await folder.requestPermission({ mode: 'readwrite' })) === 'granted';
+      else {
+        folder = await window.showDirectoryPicker({ mode: 'readwrite' });
+        allowed = true;
+        await done((await store('settings', 'readwrite')).put(folder, 'folder'));
+      }
+    } catch (e) { if (e.name !== 'AbortError') fail('Could not open the folder')(e); }
+  }
+
+  async function forget(videoId) {
+    if (!videoId || !confirm('Remove the stored data for this video? Saved files stay.')) return;
+    const s = await store('chunks', 'readwrite');
+    for (const key of await done(s.index('videoId').getAllKeys(videoId))) s.delete(key);
+    pending.delete(videoId);
+    lastSaved = '';
+  }
+
   const saveLog = () => {
     const report = {
       userAgent: navigator.userAgent, errors, note,
-      videoHasSrcObject: !!document.querySelector('video')?.srcObject,
-      tracks: tracks.map(t => ({ id: t.id, source: t.source, mime: t.mime, files: t.files.map(f => f.bytes), log: t.log })),
+      tracks: tracks.map(t => ({ id: t.id, source: t.source, mime: t.mime, bytes: t.bytes, log: t.log })),
     };
-    save(new Blob([JSON.stringify(report, null, 1)], { type: 'application/json' }),
+    download(new Blob([JSON.stringify(report, null, 1)], { type: 'application/json' }),
       `trial-${context().urlId ?? 'page'}-${Date.now()}-log.json`);
   };
 
-  // On-page panel: shows the whole capture state, updated every second.
+  // ---------- panel ----------
   addEventListener('DOMContentLoaded', () => {
     const box = document.createElement('div');
     box.id = 'capture-trial';
@@ -141,20 +221,23 @@
       l.append(c, ` ${label}`);
       return l;
     };
+    const folderButton = button('Choose folder', chooseFolder);
+    const videoId = () => context().videoId ?? context().urlId;
     box.append(text, check('Video', 'video'), check('Audio', 'audio'), document.createElement('br'),
-      button('Save files', saveMedia), button('Save log', saveLog), button('Hide', () => box.remove()));
+      folderButton, button('Save now', () => guarded(videoId(), true)), button('Forget this video', () => forget(videoId())),
+      button('Save log', saveLog), button('Hide', () => box.remove()));
     document.body.append(box);
     setInterval(() => {
       const c = context();
-      const rows = tracks.filter(t => t.log.length).map(t => {
-        const mb = (t.files.reduce((s, f) => s + f.bytes, 0) / 1048576).toFixed(1);
-        const ads = t.log.filter(e => e.ad).length;
-        const ids = [...new Set(t.log.map(e => e.videoId))].join(',');
-        return `#${t.id} src${t.source} ${t.mime.split(';')[0]} ${mb}MB parts:${t.files.length} ad-chunks:${ads}\n   ids:${ids}`;
-      });
-      text.textContent = `CAPTURE TRIAL  now:${c.videoId} ad:${c.ad} t:${c.playhead}s errors:${errors}\n` +
-        (rows.join('\n') || 'Nothing captured. If video is playing, that is a finding: tell Claude.') +
-        (note ? `\n${note}` : '');
+      const mb = (tracks.reduce((s, t) => s + t.bytes, 0) / 1048576).toFixed(1);
+      folderButton.textContent = !folder ? 'Choose folder' : allowed ? 'Change folder' : 'Allow folder';
+      text.textContent = [
+        `CAPTURE TRIAL  now:${c.videoId} ad:${c.ad} errors:${errors}`,
+        `copied since this page loaded: ${mb}MB`,
+        folder && allowed ? `saving automatically to: ${folder.name}` : folder ? 'Press Allow folder to save automatically.' : 'Choose a folder to save automatically.',
+        `last save: ${lastSaved || 'none yet'}${pending.size ? '  (new data waiting)' : ''}`,
+        note,
+      ].filter(Boolean).join('\n');
     }, 1000);
   });
 })();
