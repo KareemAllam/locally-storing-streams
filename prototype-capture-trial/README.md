@@ -1,27 +1,25 @@
-# PROTOTYPE: capture trial (throwaway)
+# PROTOTYPE: Video Keeper capture trial (throwaway)
 
-Question: does copying what YouTube's player feeds its buffer give a usable saved copy? (issue #4)
+Question: does copying what YouTube's player is given produce a usable saved copy? (issue #4)
 
 ## Install
 
-1. Open `chrome://extensions` (or `edge://extensions`, `brave://extensions`).
-2. Turn on **Developer mode**, choose **Load unpacked**, and pick the `extension` folder.
-3. Open or reload YouTube. A green panel appears at the bottom left.
+**Chrome, Edge, Brave, Opera:** open the extensions page, turn on **Developer mode**,
+choose **Load unpacked** and pick the `extension` folder. Pin it to the toolbar.
 
-## Runs
+**Firefox 128 or later:** open `about:debugging#/runtime/this-firefox`, choose
+**Load Temporary Add-on** and pick `extension/manifest.json`. Firefox removes temporary
+add-ons when it closes. If nothing is captured, open `about:addons`, select the add-on and
+allow it to access youtube.com under **Permissions**.
 
-1. Files go to `Downloads/YouTube copies`. To change the folder name, open the extension's
-   **Details** > **Extension options**. In Chrome's Downloads settings, turn off
-   **Ask where to save each file before downloading**.
-2. Tick **Video** (picture and sound), **Audio** (sound only), or both.
-3. Watch. Files are written 10 seconds after loading pauses, and once a minute during long loads.
-   **Save now** writes straight away.
+Reload any open YouTube tab afterwards.
 
-What is copied is stored in the browser, so watching another part of the same video later adds to
-the same file. Parts never loaded are skipped over. A change of quality gives a separate part file.
-Clearing YouTube's site data removes the stored copy data, not the saved files.
+## Use
+
+Watch as usual. Click the toolbar icon to see the status, choose Video and/or Audio, and set the
+folder inside Downloads. Turn off your browser's "always ask where to save" download setting.
 
 ## Report back
 
-Which of these worked: jumping around, reload then watch another part, automatic saving. If
-something fails, send what the panel shows and press **Save log**. Remove the extension when done.
+The browser used, and whether saving, jumping around and reload-then-continue worked. If
+something fails, say what the popup shows and use **Download debug log**.

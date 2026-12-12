@@ -6,10 +6,9 @@
   const tracks = [];             // one per SourceBuffer, for the log
   const sources = new WeakMap(); // MediaSource -> number
   const pending = new Map();     // videoId -> { last, saved, title }: has unsaved data
-  let sourceCount = 0, runCount = 0, errors = 0, note = '', saving = false, lastSaved = '', savedTo = '';
+  let sourceCount = 0, runCount = 0, errors = 0, note = '', saving = false, savedAt = '', savedMB = '', savedTo = '';
 
-  const want = { video: true, audio: false };
-  try { Object.assign(want, JSON.parse(localStorage.getItem('trial-want'))); } catch {}
+  const want = { video: true, audio: false, badge: true }; // sent by bridge.js
 
   const player = () => document.getElementById('movie_player');
   const context = () => {
@@ -135,8 +134,8 @@
     for (const o of out) {
       savedTo = await toFolder(fileName(title, videoId) + o.suffix, o.ext, o.data);
     }
-    const mb = out.reduce((s, o) => s + o.data.length, 0) / 1048576;
-    lastSaved = `${new Date().toLocaleTimeString()}, ${mb.toFixed(1)}MB, ${out.length} file(s)`;
+    savedMB = (out.reduce((s, o) => s + o.data.length, 0) / 1048576).toFixed(1);
+    savedAt = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     note = '';
   }
 
@@ -165,11 +164,11 @@
   }, 2000);
 
   async function forget(videoId) {
-    if (!videoId || !confirm('Remove the stored data for this video? Saved files stay.')) return;
+    if (!videoId) return;
     const s = await store('chunks', 'readwrite');
     for (const key of await done(s.index('videoId').getAllKeys(videoId))) s.delete(key);
     pending.delete(videoId);
-    lastSaved = '';
+    savedAt = savedMB = savedTo = '';
   }
 
   const saveLog = () => {
@@ -181,47 +180,42 @@
       `trial-${context().urlId ?? 'page'}-${Date.now()}-log.json`);
   };
 
-  // ---------- panel ----------
+  // ---------- popup and on-page label ----------
+  const currentId = () => context().videoId ?? context().urlId;
+  addEventListener('message', e => {
+    if (e.source !== window) return;
+    if (e.data?.trial === 'settings') Object.assign(want, { video: e.data.video, audio: e.data.audio, badge: e.data.badge });
+    if (e.data?.trial !== 'command') return;
+    if (e.data.command === 'save') guarded(currentId());
+    if (e.data.command === 'forget') forget(currentId()).catch(fail('Could not forget'));
+    if (e.data.command === 'log') saveLog();
+  });
+  window.postMessage({ trial: 'hello' }, location.origin);
+
+  let shownFor = null;
   addEventListener('DOMContentLoaded', () => {
-    const box = document.createElement('div');
-    box.id = 'capture-trial';
-    box.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:99999;background:#000d;color:#0f0;font:12px monospace;padding:8px;max-width:520px;white-space:pre-wrap';
-    const text = document.createElement('div');
-    const button = (label, fn) => {
-      const b = document.createElement('button');
-      b.textContent = label;
-      b.style.cssText = 'margin:4px 6px 0 0';
-      b.onclick = fn;
-      return b;
-    };
-    const check = (label, key) => {
-      const l = document.createElement('label'), c = document.createElement('input');
-      c.type = 'checkbox';
-      c.id = `trial-${key}`;
-      c.checked = want[key];
-      c.onchange = () => {
-        want[key] = c.checked;
-        try { localStorage.setItem('trial-want', JSON.stringify(want)); } catch {}
-      };
-      l.style.cssText = 'margin-right:10px';
-      l.append(c, ` ${label}`);
-      return l;
-    };
-    const videoId = () => context().videoId ?? context().urlId;
-    box.append(text, check('Video', 'video'), check('Audio', 'audio'), document.createElement('br'),
-      button('Save now', () => guarded(videoId())), button('Forget this video', () => forget(videoId())),
-      button('Save log', saveLog), button('Hide', () => box.remove()));
-    document.body.append(box);
+    const badge = document.createElement('div');
+    badge.id = 'video-keeper';
+    badge.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:99999;display:none;align-items:center;gap:7px;padding:5px 11px;border-radius:14px;background:#000c;color:#fff;font:12px system-ui,sans-serif;pointer-events:none';
+    const dot = document.createElement('span');
+    dot.style.cssText = 'width:8px;height:8px;border-radius:50%';
+    const label = document.createElement('span');
+    badge.append(dot, label);
+    document.body.append(badge);
     setInterval(() => {
-      const c = context();
-      const mb = (tracks.reduce((s, t) => s + t.bytes, 0) / 1048576).toFixed(1);
-      text.textContent = [
-        `CAPTURE TRIAL  now:${c.videoId} ad:${c.ad} errors:${errors}`,
-        `copied since this page loaded: ${mb}MB`,
-        savedTo ? `saved to: ${savedTo}` : 'saves automatically into your Downloads folder (see extension settings)',
-        `last save: ${lastSaved || 'none yet'}${pending.size ? '  (new data waiting)' : ''}`,
-        note,
-      ].filter(Boolean).join('\n');
+      const c = context(), videoId = c.videoId ?? c.urlId;
+      if (videoId !== shownFor) { shownFor = videoId; savedAt = savedMB = savedTo = note = ''; }
+      const waiting = pending.has(videoId);
+      window.postMessage({ trial: 'state', state: {
+        videoId, title: c.title, ad: c.ad, waiting, saving, savedAt, savedMB, savedTo, error: note,
+      } }, location.origin);
+      const on = want.video || want.audio;
+      badge.style.display = want.badge && on && videoId && !document.fullscreenElement ? 'flex' : 'none';
+      const [colour, text] = note ? ['#f55', 'Could not save. Open Video Keeper']
+        : saving ? ['#fb0', 'Saving…'] : waiting ? ['#fb0', 'Capturing…']
+        : savedAt ? ['#3c6', `Saved ${savedAt}`] : ['#999', 'Waiting for video'];
+      dot.style.background = colour;
+      label.textContent = text;
     }, 1000);
   });
 })();
