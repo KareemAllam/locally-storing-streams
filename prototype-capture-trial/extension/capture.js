@@ -11,6 +11,7 @@
     const p = player();
     return {
       videoId: p?.getVideoData?.()?.video_id ?? null,
+      title: p?.getVideoData?.()?.title ?? null,
       urlId: new URLSearchParams(location.search).get('v') ?? location.pathname.split('/shorts/')[1] ?? null,
       ad: !!p?.classList.contains('ad-showing'),
       playhead: +(document.querySelector('video')?.currentTime ?? 0).toFixed(1),
@@ -58,9 +59,11 @@
         const file = track.files[track.files.length - 1];
         file.chunks.push(copy);
         file.bytes += copy.length;
+        const { title, ...now } = context();
+        if (title && !now.ad) { track.title = title; track.videoId = now.videoId; }
         track.log.push({
           ms: Math.round(performance.now() - t0), file: track.files.length, init,
-          bytes: copy.length, offset: this.timestampOffset, ...context(),
+          bytes: copy.length, offset: this.timestampOffset, ...now,
         });
       }
     } catch { errors++; } // never break playback
@@ -74,22 +77,42 @@
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   };
-  const saveAll = async () => {
-    const stamp = `${context().urlId ?? 'page'}-${Date.now()}`;
+  const want = { video: true, audio: false };
+  try { Object.assign(want, JSON.parse(localStorage.getItem('trial-want'))); } catch {}
+
+  const fileName = (title, id) =>
+    `${(title || 'video').replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').replace(/^[. ]+/, '').trim().slice(0, 120)} [${id || 'unknown'}]`;
+  const pause = () => new Promise(r => setTimeout(r, 300));
+  let note = '';
+
+  // One set of files per media source, that is, per video that was opened.
+  const saveMedia = async () => {
+    note = '';
+    if (!want.video && !want.audio) { note = 'Tick Video or Audio first.'; return; }
+    for (const source of new Set(tracks.map(t => t.source))) {
+      const mine = tracks.filter(t => t.source === source && t.files.length);
+      if (!mine.length) continue;
+      const files = kind => mine.filter(t => t.mime.startsWith(kind))
+        .flatMap(t => t.files.map(f => new Blob(f.chunks)));
+      const bytes = async blobs => Promise.all(blobs.map(async x => new Uint8Array(await x.arrayBuffer())));
+      try {
+        const out = trialMux.build(await bytes(files('video')), await bytes(files('audio')), want);
+        const named = mine.find(t => t.title) ?? mine[0];
+        for (const o of out) {
+          save(new Blob([o.data]), `${fileName(named.title, named.videoId)}${o.suffix}.${o.ext}`);
+          await pause();
+        }
+      } catch (e) { note = `Could not build a file: ${e.message}. Send Claude the log.`; }
+    }
+  };
+  const saveLog = () => {
     const report = {
-      userAgent: navigator.userAgent, errors,
+      userAgent: navigator.userAgent, errors, note,
       videoHasSrcObject: !!document.querySelector('video')?.srcObject,
       tracks: tracks.map(t => ({ id: t.id, source: t.source, mime: t.mime, files: t.files.map(f => f.bytes), log: t.log })),
     };
-    save(new Blob([JSON.stringify(report, null, 1)], { type: 'application/json' }), `trial-${stamp}-log.json`);
-    for (const t of tracks) {
-      for (const [i, f] of t.files.entries()) {
-        const ext = t.mime.includes('webm') ? 'webm' : 'mp4';
-        const kind = t.mime.startsWith('audio') ? 'audio' : 'video';
-        await new Promise(r => setTimeout(r, 300));
-        save(new Blob(f.chunks), `trial-${stamp}-track${t.id}-${kind}-part${i + 1}.${ext}`);
-      }
-    }
+    save(new Blob([JSON.stringify(report, null, 1)], { type: 'application/json' }),
+      `trial-${context().urlId ?? 'page'}-${Date.now()}-log.json`);
   };
 
   // On-page panel: shows the whole capture state, updated every second.
@@ -105,7 +128,21 @@
       b.onclick = fn;
       return b;
     };
-    box.append(text, button('Save files', saveAll), button('Hide', () => box.remove()));
+    const check = (label, key) => {
+      const l = document.createElement('label'), c = document.createElement('input');
+      c.type = 'checkbox';
+      c.id = `trial-${key}`;
+      c.checked = want[key];
+      c.onchange = () => {
+        want[key] = c.checked;
+        try { localStorage.setItem('trial-want', JSON.stringify(want)); } catch {}
+      };
+      l.style.cssText = 'margin-right:10px';
+      l.append(c, ` ${label}`);
+      return l;
+    };
+    box.append(text, check('Video', 'video'), check('Audio', 'audio'), document.createElement('br'),
+      button('Save files', saveMedia), button('Save log', saveLog), button('Hide', () => box.remove()));
     document.body.append(box);
     setInterval(() => {
       const c = context();
@@ -116,7 +153,8 @@
         return `#${t.id} src${t.source} ${t.mime.split(';')[0]} ${mb}MB parts:${t.files.length} ad-chunks:${ads}\n   ids:${ids}`;
       });
       text.textContent = `CAPTURE TRIAL  now:${c.videoId} ad:${c.ad} t:${c.playhead}s errors:${errors}\n` +
-        (rows.join('\n') || 'Nothing captured. If video is playing, that is a finding: tell Claude.');
+        (rows.join('\n') || 'Nothing captured. If video is playing, that is a finding: tell Claude.') +
+        (note ? `\n${note}` : '');
     }, 1000);
   });
 })();
