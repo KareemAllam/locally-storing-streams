@@ -11,7 +11,21 @@
   const want = { video: true, audio: false, badge: true, minutes: 5 }; // sent by bridge.js
 
   const player = () => document.getElementById('movie_player');
+  // The page's video: a <video>, or Database School's <hls-video> element, which acts like one.
+  const mediaElement = () => document.querySelector('video, hls-video');
+  const school = location.hostname === 'databaseschool.com';
   const context = () => {
+    if (school) {
+      // Lessons live at /series/<series>/videos/<number>. The page title is "<lesson> - <series> - Database School".
+      const id = location.pathname.match(/\/videos\/(\d+)/)?.[1];
+      return {
+        videoId: id ? `databaseschool-${id}` : null,
+        title: id ? document.title.replace(/\s*-\s*Database School$/, '') : null,
+        urlId: id ? `databaseschool-${id}` : null,
+        ad: false,
+        playhead: +(mediaElement()?.currentTime ?? 0).toFixed(1),
+      };
+    }
     const p = player();
     return {
       videoId: p?.getVideoData?.()?.video_id ?? null,
@@ -165,7 +179,7 @@
 
   function tick() {
     const c = context(), id = c.videoId ?? c.urlId;
-    const v = player()?.querySelector('video') ?? null;
+    const v = (school ? mediaElement() : player()?.querySelector('video')) ?? null;
     const now = { id, v, time: v?.currentTime ?? 0, wall: performance.now(),
       ended: !!v && (v.ended || (v.duration > 0 && v.currentTime >= v.duration - 0.5)) };
     const last = lastTick;

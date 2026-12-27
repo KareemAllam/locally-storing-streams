@@ -2,16 +2,16 @@
   "manifest_version": 3,
   "name": "Video Keeper (trial)",
   "description": "PROTOTYPE. Keeps a local copy of the YouTube videos you watch.",
-  "version": "0.8",
+  "version": "0.9",
   "message_serialization": "structured_clone",
   "permissions": ["downloads", "downloads.ui", "storage"],
-  "host_permissions": ["https://www.youtube.com/*"],
+  "host_permissions": ["https://www.youtube.com/*", "https://databaseschool.com/*"],
   "action": { "default_popup": "popup.html", "default_title": "Video Keeper" },
   "background": { "service_worker": "background.js", "scripts": ["common.js", "save.js", "background.js"] },
   "content_scripts": [
-    { "matches": ["https://www.youtube.com/*"], "js": ["mux.js", "capture.js"], "run_at": "document_start", "world": "MAIN" },
-    { "matches": ["https://www.youtube.com/*"], "js": ["bridge.js"], "run_at": "document_start" }
+    { "matches": ["https://www.youtube.com/*", "https://databaseschool.com/*"], "js": ["mux.js", "capture.js"], "run_at": "document_start", "world": "MAIN" },
+    { "matches": ["https://www.youtube.com/*", "https://databaseschool.com/*"], "js": ["bridge.js"], "run_at": "document_start" }
   ],
-  "web_accessible_resources": [{ "resources": ["saver.html"], "matches": ["https://www.youtube.com/*"] }],
+  "web_accessible_resources": [{ "resources": ["saver.html"], "matches": ["https://www.youtube.com/*", "https://databaseschool.com/*"] }],
   "browser_specific_settings": { "gecko": { "id": "video-keeper-trial@kareemallam", "strict_min_version": "128.0" } }
 }
